@@ -56,6 +56,8 @@ def main():
         if d.is_dir() and not d.is_symlink():
             shutil.rmtree(d)
     pk.prune_unused_libs(usr, programs)
+    shipped, unused = pk.shipped_debs(debs, usr, pk.is_elf, used=[usr / "bin" / name for name in PROGRAMS])
+    pk.drop_licenses(a.out / "licenses", unused)
 
     pk.log("Stripping, renaming and checking libraries")
     for f in [*programs, *pk.elf_files(usr)]:
@@ -70,7 +72,7 @@ def main():
     for f in jni.iterdir():
         f.chmod(0o755)
     pk.write_manifest(a.out, jni, "hazel-ffmpeg", a.abi, debs["ffmpeg"][1].split("-")[0], a.termux_ref,
-                      {k: v for k, (_, v) in sorted(debs.items())})
+                      shipped)
     shutil.rmtree(work)
 
 

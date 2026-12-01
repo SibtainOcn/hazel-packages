@@ -34,7 +34,7 @@ STDLIB_DROP = {"test", "idlelib", "tkinter", "turtledemo", "ensurepip", "pydoc_d
                "curses", "dbm"}
 # Extension modules for a terminal or a GUI, unusable in the app; their libraries go with them.
 # _uuid is optional (uuid falls back to pure Python) and needs libuuid, which python does not depend on.
-DYNLOAD_DROP = re.compile(r"^(_tkinter|_curses|_curses_panel|readline|_dbm|_gdbm|_uuid)\.")
+DYNLOAD_DROP = re.compile(r"^(_tkinter|_curses|_curses_panel|readline|_dbm|_gdbm|_uuid|_test\w*|_ctypes_test|xx\w*)\.")
 SITE_DROP = re.compile(r"^(pip|setuptools|wheel|_distutils_hack)(-.*\.dist-info)?$|^distutils-precedence\.pth$")
 # Android wheels per termux arch: (url, sha256). Each needs its native dependency built (see build-python.sh).
 NATIVE_WHEELS = {
@@ -240,6 +240,10 @@ def main():
     prune(usr, pydir)
     modules = list(pk.elf_files(dynload, site))
     pk.prune_unused_libs(usr, [interpreter, *modules], keep_names=[r"^libpython3\.\d+\.so$"])
+    # Shipped: the stdlib + site tree (zipped below) and the libraries (moved to jniLibs).
+    shipped, unused = pk.shipped_debs(debs, usr, lambda f: f.is_relative_to(pydir) or pk.is_elf(f),
+                                      used=[usr / "bin" / f"python{pyver}", cert])
+    pk.drop_licenses(a.out / "licenses", unused)
 
     pk.log("Stripping and renaming libraries")
     for f in [interpreter, *pk.elf_files(usr)]:
@@ -265,7 +269,7 @@ def main():
     pk.check_jni(jni, a.readelf)
     for f in jni.iterdir():
         f.chmod(0o755 if pk.is_elf(f) else 0o644)
-    components = {k: v for k, (_, v) in sorted(debs.items())} | wheel_versions
+    components = shipped | wheel_versions
     pk.write_manifest(a.out, jni, "hazel-python", a.abi, debs["python"][1].split("-")[0], a.termux_ref,
                       components)
     shutil.rmtree(work)

@@ -14,6 +14,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tarfile
 import zipfile
 from pathlib import Path
 
@@ -97,6 +98,51 @@ def unpack_debs(debs, root):
         print(f"    unpack {pkg} {ver}")
         subprocess.run(["dpkg-deb", "-x", str(deb), str(root)], check=True)
     return Path(root) / TERMUX_ROOT / "usr"
+
+
+def shipped_debs(debs, usr, ships, used=()):
+    """After pruning: {package: version} of the packages that still provide a file that ships
+    (`ships(path)`) or one of `used` (files copied out of usr earlier), and the license folder
+    names (as collect_licenses names them) that only the other packages provided."""
+    root = usr.parents[len(Path(TERMUX_ROOT).parts)]
+    used = {Path(f).relative_to(root).as_posix() for f in used}
+    kept, kept_names, other_names = {}, set(), set()
+    for pkg, (deb, ver) in sorted(debs.items()):
+        names, found = set(), False
+        with subprocess.Popen(["dpkg-deb", "--fsys-tarfile", str(deb)], stdout=subprocess.PIPE) as p:
+            with tarfile.open(fileobj=p.stdout, mode="r|") as tar:
+                for m in tar:
+                    if m.isdir():
+                        continue
+                    rel = m.name.removeprefix("./")
+                    names |= license_names(rel)
+                    f = root / rel
+                    found = found or rel in used or (f.is_file() and not f.is_symlink() and ships(f))
+            while p.stdout.read(1 << 20):  # tar stops at its end marker; let dpkg-deb finish writing
+                pass
+        if p.returncode:
+            die(f"cannot list {deb.name}")
+        if found:
+            kept[pkg] = ver
+            kept_names |= names
+        else:
+            other_names |= names
+    return kept, other_names - kept_names
+
+
+def license_names(rel):
+    parts = rel.split("/")
+    names = {part.split("-")[0] for part in parts if part.endswith(".dist-info")}
+    for i in range(len(parts) - 2):
+        if parts[i] == "share" and parts[i + 1] == "doc":
+            names.add(parts[i + 2])
+    return names
+
+
+def drop_licenses(out, names):
+    """Removes license folders of packages that ship nothing."""
+    for name in names:
+        shutil.rmtree(Path(out) / name, ignore_errors=True)
 
 
 def collect_licenses(usr, out):
