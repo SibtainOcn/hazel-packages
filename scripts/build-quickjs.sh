@@ -8,6 +8,7 @@ set -euo pipefail
 variant="${1:?variant: bellard | ng}"
 abi="${2:?android abi}"
 out="${3:?output dir}"
+mkdir -p "$out" && out="$(cd "$out" && pwd)"
 api=24
 
 case "$variant" in

@@ -60,7 +60,7 @@ jobs:
       ABI: ${{ matrix.abi }}
       ARCH: ${{ matrix.arch }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: QuickJS (QuickJS and QuickJS-ng)
         if: inputs.package == 'quickjs'
@@ -93,23 +93,24 @@ jobs:
 
       - name: Keep debs
         if: inputs.package != 'quickjs' && inputs.reuse_run == ''
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ${{ inputs.package }}-debs-${{ matrix.abi }}
           path: termux-packages/output/${{ matrix.arch }}/*.deb
+          if-no-files-found: error
           retention-days: 14
           compression-level: 0
 
       - name: Reuse debs
         if: inputs.package != 'quickjs' && inputs.reuse_run != ''
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: ${{ inputs.package }}-debs-${{ matrix.abi }}
           path: termux-packages/output/${{ matrix.arch }}
           run-id: ${{ inputs.reuse_run }}
           github-token: ${{ github.token }}
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         if: inputs.package != 'quickjs'
         with:
           python-version: ${{ env.PYTHON_MINOR }}
@@ -125,9 +126,10 @@ jobs:
             --termux-ref "$TERMUX_PACKAGES_REF"
           cat "out/$ABI/manifest.json"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ${{ inputs.package }}-${{ matrix.abi }}
           path: out/${{ matrix.abi }}
+          if-no-files-found: error
           retention-days: 30
           compression-level: 0
