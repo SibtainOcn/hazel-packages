@@ -9,6 +9,8 @@ arch="${1:?termux arch: aarch64 | x86_64}"
 out="output/$arch"
 mkdir -p "$out"
 export TERMUX_PKG_MAKE_PROCESSES="${HAZEL_JOBS:-$(nproc)}"
+# Deno's release profile keeps an incremental cache that alone can fill a CI disk.
+export CARGO_INCREMENTAL=0
 
 ./build-package.sh -a "$arch" -o "$out" deno
 

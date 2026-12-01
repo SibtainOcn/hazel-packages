@@ -74,7 +74,17 @@ jobs:
         if: inputs.package != 'quickjs'
         run: |
           sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /usr/local/lib/android/sdk/emulator || true
-          df -h /
+          if [ "$PACKAGE" = deno ]; then
+            # Deno (V8 + Rust) fills a stock runner: drop more preinstalled tools and use the
+            # second disk for the build tree when it has room.
+            sudo rm -rf /usr/local/lib/android /opt/hostedtoolcache /usr/local/.ghcup /opt/az               /usr/share/swift /usr/local/share/powershell /usr/local/share/chromium /opt/microsoft || true
+            sudo docker image prune -af > /dev/null || true
+            if [ "$(df -BG --output=avail /mnt 2>/dev/null | tail -1 | tr -dc 0-9)" -gt 50 ] 2>/dev/null; then
+              sudo mkdir -p /mnt/termux-build && sudo chmod 777 /mnt/termux-build
+              echo "TERMUX_DOCKER_RUN_EXTRA_ARGS=--volume /mnt/termux-build:/home/builder/.termux-build" >> "$GITHUB_ENV"
+            fi
+          fi
+          df -h / /mnt
 
       - name: Fetch termux-packages
         if: inputs.package != 'quickjs'
