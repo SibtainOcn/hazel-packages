@@ -89,12 +89,17 @@ jobs:
         working-directory: termux-packages
         run: ./scripts/run-docker.sh "./build-$PACKAGE.sh" "$ARCH"
 
+      # One tar: artifact names may not contain ":", which Debian epochs put in .deb names.
+      - name: Archive debs
+        if: inputs.package != 'quickjs' && inputs.reuse_run == ''
+        run: tar -cf debs.tar -C "termux-packages/output/$ARCH" .
+
       - name: Keep debs
         if: inputs.package != 'quickjs' && inputs.reuse_run == ''
         uses: actions/upload-artifact@v7
         with:
           name: ${{ inputs.package }}-debs-${{ matrix.abi }}
-          path: termux-packages/output/${{ matrix.arch }}/*.deb
+          path: debs.tar
           if-no-files-found: error
           retention-days: 14
           compression-level: 0
@@ -104,9 +109,13 @@ jobs:
         uses: actions/download-artifact@v8
         with:
           name: ${{ inputs.package }}-debs-${{ matrix.abi }}
-          path: termux-packages/output/${{ matrix.arch }}
+          path: .
           run-id: ${{ inputs.reuse_run }}
           github-token: ${{ github.token }}
+
+      - name: Unpack reused debs
+        if: inputs.package != 'quickjs' && inputs.reuse_run != ''
+        run: mkdir -p "termux-packages/output/$ARCH" && tar -xf debs.tar -C "termux-packages/output/$ARCH"
 
       - uses: actions/setup-python@v7
         if: inputs.package != 'quickjs'
