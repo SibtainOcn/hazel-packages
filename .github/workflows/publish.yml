@@ -8,13 +8,13 @@ on:
   workflow_dispatch:
     inputs:
       python_run:
-        description: Build run id with python for all four ABIs
+        description: Build run ids with python, space separated, together holding all four ABIs
         required: true
       ffmpeg_run:
-        description: Build run id with ffmpeg for all four ABIs
+        description: Build run ids with ffmpeg, space separated, together holding all four ABIs
         required: true
       quickjs_run:
-        description: Build run id with quickjs for all four ABIs
+        description: Build run ids with quickjs, space separated, together holding all four ABIs
         required: true
       upload:
         description: Upload to the Maven Central Portal (user-managed)
@@ -44,10 +44,16 @@ jobs:
           FFMPEG_RUN: ${{ inputs.ffmpeg_run }}
           QUICKJS_RUN: ${{ inputs.quickjs_run }}
         run: |
+          # Later run ids win: an ABI rebuilt in a newer run replaces the older output.
           for pkg in python ffmpeg quickjs; do
             run_var="${pkg^^}_RUN"
-            for abi in arm64-v8a armeabi-v7a x86 x86_64; do
-              gh run download "${!run_var}" --repo "$GITHUB_REPOSITORY" -n "$pkg-$abi" -D "staging/$pkg/$abi"
+            for run in ${!run_var}; do
+              have=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts" --jq '.artifacts[].name')
+              for abi in arm64-v8a armeabi-v7a x86 x86_64; do
+                grep -qx "$pkg-$abi" <<< "$have" || continue
+                rm -rf "staging/$pkg/$abi"
+                gh run download "$run" --repo "$GITHUB_REPOSITORY" -n "$pkg-$abi" -D "staging/$pkg/$abi"
+              done
             done
             scripts/stage-aar.sh "$pkg" "staging/$pkg"
           done
