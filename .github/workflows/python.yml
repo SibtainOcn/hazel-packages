@@ -1,0 +1,117 @@
+name: Python
+
+on:
+  workflow_dispatch:
+    inputs:
+      abis:
+        description: "ABIs, space separated (arm64-v8a armeabi-v7a x86 x86_64)"
+        default: arm64-v8a
+        required: true
+      reuse_run:
+        description: "Run id whose debs to pack again (skips the build)"
+        default: ""
+        required: false
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  # termux-packages commit whose recipes are used (Python 3.14.10). Bump to update.
+  TERMUX_PACKAGES_REF: 37cc51b232f08900d077592bfb0c790755f80fd7
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.m.outputs.matrix }}
+    steps:
+      - id: m
+        env:
+          ABIS: ${{ inputs.abis }}
+        run: |
+          items=()
+          for abi in $ABIS; do
+            case "$abi" in
+              arm64-v8a) arch=aarch64 ;;
+              armeabi-v7a) arch=arm ;;
+              x86) arch=i686 ;;
+              x86_64) arch=x86_64 ;;
+              *) echo "unknown ABI $abi"; exit 1 ;;
+            esac
+            items+=("{\"abi\":\"$abi\",\"arch\":\"$arch\"}")
+          done
+          echo "matrix={\"include\":[$(IFS=,; echo "${items[*]}")]}" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /usr/local/lib/android/sdk/emulator || true
+          df -h /
+
+      - name: Fetch termux-packages
+        run: |
+          git init -q termux-packages
+          git -C termux-packages fetch -q --depth 1 https://github.com/termux/termux-packages "$TERMUX_PACKAGES_REF"
+          git -C termux-packages checkout -q FETCH_HEAD
+          cp -r recipes/python-cffi termux-packages/packages/
+          cp scripts/build-python.sh termux-packages/
+          ver=$(sed -n '/^TERMUX_PKG_VERSION=(/{n;s/[^0-9.]//g;p;q}' termux-packages/packages/python/build.sh)
+          echo "PYTHON_MINOR=${ver%.*}" >> "$GITHUB_ENV"
+          echo "Python $ver"
+
+      - name: Build debs (${{ matrix.arch }})
+        if: inputs.reuse_run == ''
+        working-directory: termux-packages
+        run: ./scripts/run-docker.sh ./build-python.sh "${{ matrix.arch }}"
+
+      - name: Keep debs
+        if: inputs.reuse_run == ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: python-debs-${{ matrix.abi }}
+          path: termux-packages/output/${{ matrix.arch }}/*.deb
+          retention-days: 14
+          compression-level: 0
+
+      - name: Reuse debs
+        if: inputs.reuse_run != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: python-debs-${{ matrix.abi }}
+          path: termux-packages/output/${{ matrix.arch }}
+          run-id: ${{ inputs.reuse_run }}
+          github-token: ${{ github.token }}
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_MINOR }}
+
+      - name: Pack payload
+        run: |
+          sudo apt-get install -y -qq patchelf
+          bin="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          python scripts/pack_python.py \
+            --arch "${{ matrix.arch }}" --abi "${{ matrix.abi }}" \
+            --debs "termux-packages/output/${{ matrix.arch }}" \
+            --wheels scripts/python-wheels.txt \
+            --out "out/${{ matrix.abi }}" \
+            --strip "$bin/llvm-strip" --readelf "$bin/llvm-readelf" \
+            --termux-ref "$TERMUX_PACKAGES_REF"
+          cat "out/${{ matrix.abi }}/manifest.json"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: python-${{ matrix.abi }}
+          path: out/${{ matrix.abi }}
+          retention-days: 30
+          compression-level: 0
