@@ -33,7 +33,11 @@ PAGE_SIZE = 16384
 SYSTEM_LIBS = {"libc.so", "libm.so", "libdl.so", "liblog.so", "libandroid.so", "libz.so"}
 # usr/lib subfolders kept besides the python3.X folder (OpenSSL loads these by path).
 KEEP_LIB_DIRS = {"ossl-modules", "engines-3"}
-STDLIB_DROP = {"test", "idlelib", "tkinter", "turtledemo", "ensurepip", "pydoc_data", "turtle.py", "__phello__"}
+STDLIB_DROP = {"test", "idlelib", "tkinter", "turtledemo", "ensurepip", "pydoc_data", "turtle.py", "__phello__",
+               "curses", "dbm"}
+# Extension modules for a terminal or a GUI, unusable in the app; their libraries go with them.
+# _uuid is optional (uuid falls back to pure Python) and needs libuuid, which python does not depend on.
+DYNLOAD_DROP = re.compile(r"^(_tkinter|_curses|_curses_panel|readline|_dbm|_gdbm|_uuid)\.")
 SITE_DROP = re.compile(r"^(pip|setuptools|wheel|_distutils_hack)(-.*\.dist-info)?$|^distutils-precedence\.pth$")
 # Android wheels per termux arch: (url, sha256). Each needs a matching native dependency deb.
 NATIVE_WHEELS = {
@@ -155,8 +159,9 @@ def prune(usr, pydir):
         shutil.rmtree(p, ignore_errors=True) if p.is_dir() else p.unlink(missing_ok=True)
     for p in pydir.glob("config-3*"):
         shutil.rmtree(p)
-    for p in (pydir / "lib-dynload").glob("_tkinter*"):
-        p.unlink()
+    for p in (pydir / "lib-dynload").iterdir():
+        if DYNLOAD_DROP.match(p.name):
+            p.unlink()
     for p in pydir.rglob("__pycache__"):
         shutil.rmtree(p, ignore_errors=True)
     site = pydir / "site-packages"
