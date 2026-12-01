@@ -80,7 +80,7 @@ jobs:
           git -C termux-packages checkout -q FETCH_HEAD
           cp -r recipes/. termux-packages/packages/
           cp "scripts/build-$PACKAGE.sh" termux-packages/
-          if [ -f "scripts/prepare-termux-$PACKAGE.sh" ]; then "scripts/prepare-termux-$PACKAGE.sh" termux-packages; fi
+          scripts/prepare-termux.sh termux-packages
           ver=$(sed -n '/^TERMUX_PKG_VERSION=(/{n;s/[^0-9.]//g;p;q}' termux-packages/packages/python/build.sh)
           echo "PYTHON_MINOR=${ver%.*}" >> "$GITHUB_ENV"
 
