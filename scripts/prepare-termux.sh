@@ -12,4 +12,6 @@ edit() { # <file> <sed expression> <text that must be present>
 }
 edit "$python/build.sh" 's/^TERMUX_PKG_BUILD_DEPENDS="tk"$/TERMUX_PKG_BUILD_DEPENDS=""/' 'TERMUX_PKG_BUILD_DEPENDS="tk"'
 edit "$python/build.sh" 's/ _tkinter zlib / zlib /' ' _tkinter zlib '
-rm "$python/python-tkinter.subpackage.sh"
+# The subpackage stays (other recipes depend on its name) but no longer needs tk or the _tkinter module.
+edit "$python/python-tkinter.subpackage.sh" 's/^TERMUX_SUBPKG_DEPENDS="tcl, tk"$/TERMUX_SUBPKG_DEPENDS=""/' 'TERMUX_SUBPKG_DEPENDS="tcl, tk"'
+edit "$python/python-tkinter.subpackage.sh" '/lib-dynload\/_tkinter/d' 'lib-dynload/_tkinter'
