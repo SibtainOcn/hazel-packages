@@ -1,7 +1,7 @@
 #!/bin/bash
 # Builds the QuickJS command-line runtime (qjs) for one Android ABI with the NDK.
 #   scripts/build-quickjs.sh <android-abi> <out-dir>
-# Output: <out-dir>/libqjs.so, manifest.json, licenses/.
+# Output: <out-dir>/jniLibs/libqjs.so, manifest.json, licenses/.
 # Needs ANDROID_NDK_HOME (or ANDROID_NDK_LATEST_HOME), make and a host C compiler.
 set -euo pipefail
 
@@ -45,18 +45,19 @@ ldflags="-Wl,-z,max-page-size=16384 -Wl,--gc-sections"
   qjs.c repl.c quickjs.c dtoa.c libregexp.c libunicode.c cutils.c quickjs-libc.c $ldflags -lm
 "$bin/llvm-strip" --strip-unneeded qjs
 
-mkdir -p "$out/licenses/quickjs"
+mkdir -p "$out/licenses/quickjs" "$out/jniLibs"
 cp LICENSE "$out/licenses/quickjs/"
-cp qjs "$out/libqjs.so"
-chmod 755 "$out/libqjs.so"
-"$bin/llvm-readelf" -lW "$out/libqjs.so" | awk '$1 == "LOAD" && strtonum($NF) < 16384 { bad = 1 } END { exit bad }' \
+qjs_out="$out/jniLibs/libqjs.so"
+cp qjs "$qjs_out"
+chmod 755 "$qjs_out"
+"$bin/llvm-readelf" -lW "$qjs_out" | awk '$1 == "LOAD" && strtonum($NF) < 16384 { bad = 1 } END { exit bad }' \
   || { echo "libqjs.so is not 16 KB aligned" >&2; exit 1; }
 cat > "$out/manifest.json" <<EOF
 {
   "package": "hazel-quickjs",
   "abi": "$abi",
   "version": "$version",
-  "files": {"libqjs.so": {"sha256": "$(sha256sum "$out/libqjs.so" | cut -d' ' -f1)", "size": $(stat -c %s "$out/libqjs.so")}}
+  "files": {"libqjs.so": {"sha256": "$(sha256sum "$qjs_out" | cut -d' ' -f1)", "size": $(stat -c %s "$qjs_out")}}
 }
 EOF
 cat "$out/manifest.json"

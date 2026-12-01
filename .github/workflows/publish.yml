@@ -1,0 +1,73 @@
+name: Publish
+
+# Packs the outputs of finished Build runs (all four ABIs) into signed AARs. By default the signed
+# Maven bundle is only kept as a run artifact to look over. With "upload" set it goes to the Maven
+# Central Portal as a user-managed deployment: nothing is public until it is published there by hand.
+
+on:
+  workflow_dispatch:
+    inputs:
+      python_run:
+        description: Build run id with python for all four ABIs
+        required: true
+      ffmpeg_run:
+        description: Build run id with ffmpeg for all four ABIs
+        required: true
+      quickjs_run:
+        description: Build run id with quickjs for all four ABIs
+        required: true
+      upload:
+        description: Upload to the Maven Central Portal (user-managed)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Fetch build outputs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PYTHON_RUN: ${{ inputs.python_run }}
+          FFMPEG_RUN: ${{ inputs.ffmpeg_run }}
+          QUICKJS_RUN: ${{ inputs.quickjs_run }}
+        run: |
+          for pkg in python ffmpeg quickjs; do
+            run_var="${pkg^^}_RUN"
+            for abi in arm64-v8a armeabi-v7a x86 x86_64; do
+              gh run download "${!run_var}" --repo "$GITHUB_REPOSITORY" -n "$pkg-$abi" -D "staging/$pkg/$abi"
+            done
+            scripts/stage-aar.sh "$pkg" "staging/$pkg"
+          done
+
+      - name: Build and sign
+        env:
+          GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+          GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
+        run: ./gradlew --no-daemon publishReleasePublicationToBundleRepository
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: maven-bundle
+          path: build/bundle
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload to Maven Central (user-managed)
+        if: inputs.upload
+        env:
+          CENTRAL_TOKEN_USER: ${{ secrets.CENTRAL_TOKEN_USER }}
+          CENTRAL_TOKEN_PASS: ${{ secrets.CENTRAL_TOKEN_PASS }}
+        run: scripts/upload-central.sh "hazel-runtimes ${{ github.run_number }}"
