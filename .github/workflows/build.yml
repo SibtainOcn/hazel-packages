@@ -1,14 +1,19 @@
-name: Python
+name: Build
 
 on:
   workflow_dispatch:
     inputs:
+      package:
+        description: Runtime to build
+        type: choice
+        options: [python, ffmpeg, quickjs]
+        default: python
       abis:
         description: "ABIs, space separated (arm64-v8a armeabi-v7a x86 x86_64)"
         default: arm64-v8a
         required: true
       reuse_run:
-        description: "Run id whose debs to pack again (skips the build)"
+        description: "Run id whose debs to pack again (skips the termux build)"
         default: ""
         required: false
 
@@ -17,8 +22,9 @@ permissions:
   actions: read
 
 env:
-  # termux-packages commit whose recipes are used (Python 3.14.10). Bump to update.
+  # termux-packages commit whose recipes are used (Python 3.14.10, ffmpeg 9.1). Bump to update.
   TERMUX_PACKAGES_REF: 37cc51b232f08900d077592bfb0c790755f80fd7
+  PACKAGE: ${{ inputs.package }}
 
 jobs:
   plan:
@@ -50,68 +56,77 @@ jobs:
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    env:
+      ABI: ${{ matrix.abi }}
+      ARCH: ${{ matrix.arch }}
     steps:
       - uses: actions/checkout@v4
 
+      - name: QuickJS (QuickJS and QuickJS-ng)
+        if: inputs.package == 'quickjs'
+        run: |
+          scripts/build-quickjs.sh bellard "$ABI" "out/$ABI/bellard"
+          scripts/build-quickjs.sh ng "$ABI" "out/$ABI/ng"
+
       - name: Free disk space
+        if: inputs.package != 'quickjs'
         run: |
           sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /usr/local/lib/android/sdk/emulator || true
           df -h /
 
       - name: Fetch termux-packages
+        if: inputs.package != 'quickjs'
         run: |
           git init -q termux-packages
           git -C termux-packages fetch -q --depth 1 https://github.com/termux/termux-packages "$TERMUX_PACKAGES_REF"
           git -C termux-packages checkout -q FETCH_HEAD
-          cp -r recipes/python-cffi termux-packages/packages/
-          cp scripts/build-python.sh termux-packages/
+          cp -r recipes/. termux-packages/packages/
+          cp "scripts/build-$PACKAGE.sh" termux-packages/
           ver=$(sed -n '/^TERMUX_PKG_VERSION=(/{n;s/[^0-9.]//g;p;q}' termux-packages/packages/python/build.sh)
           echo "PYTHON_MINOR=${ver%.*}" >> "$GITHUB_ENV"
-          echo "Python $ver"
 
-      - name: Build debs (${{ matrix.arch }})
-        if: inputs.reuse_run == ''
+      - name: Build debs
+        if: inputs.package != 'quickjs' && inputs.reuse_run == ''
         working-directory: termux-packages
-        run: ./scripts/run-docker.sh ./build-python.sh "${{ matrix.arch }}"
+        run: ./scripts/run-docker.sh "./build-$PACKAGE.sh" "$ARCH"
 
       - name: Keep debs
-        if: inputs.reuse_run == ''
+        if: inputs.package != 'quickjs' && inputs.reuse_run == ''
         uses: actions/upload-artifact@v4
         with:
-          name: python-debs-${{ matrix.abi }}
+          name: ${{ inputs.package }}-debs-${{ matrix.abi }}
           path: termux-packages/output/${{ matrix.arch }}/*.deb
           retention-days: 14
           compression-level: 0
 
       - name: Reuse debs
-        if: inputs.reuse_run != ''
+        if: inputs.package != 'quickjs' && inputs.reuse_run != ''
         uses: actions/download-artifact@v4
         with:
-          name: python-debs-${{ matrix.abi }}
+          name: ${{ inputs.package }}-debs-${{ matrix.abi }}
           path: termux-packages/output/${{ matrix.arch }}
           run-id: ${{ inputs.reuse_run }}
           github-token: ${{ github.token }}
 
       - uses: actions/setup-python@v5
+        if: inputs.package != 'quickjs'
         with:
           python-version: ${{ env.PYTHON_MINOR }}
 
       - name: Pack payload
+        if: inputs.package != 'quickjs'
         run: |
           sudo apt-get install -y -qq patchelf
           bin="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
-          python scripts/pack_python.py \
-            --arch "${{ matrix.arch }}" --abi "${{ matrix.abi }}" \
-            --debs "termux-packages/output/${{ matrix.arch }}" \
-            --wheels scripts/python-wheels.txt \
-            --out "out/${{ matrix.abi }}" \
+          python "scripts/pack_$PACKAGE.py" --arch "$ARCH" --abi "$ABI" \
+            --debs "termux-packages/output/$ARCH" --out "out/$ABI" \
             --strip "$bin/llvm-strip" --readelf "$bin/llvm-readelf" \
             --termux-ref "$TERMUX_PACKAGES_REF"
-          cat "out/${{ matrix.abi }}/manifest.json"
+          cat "out/$ABI/manifest.json"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: python-${{ matrix.abi }}
+          name: ${{ inputs.package }}-${{ matrix.abi }}
           path: out/${{ matrix.abi }}
           retention-days: 30
           compression-level: 0

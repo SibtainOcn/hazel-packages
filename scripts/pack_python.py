@@ -137,7 +137,7 @@ def main():
     ap.add_argument("--arch", required=True, help="termux arch")
     ap.add_argument("--abi", required=True, help="Android ABI")
     ap.add_argument("--debs", required=True, type=Path)
-    ap.add_argument("--wheels", required=True, type=Path)
+    ap.add_argument("--wheels", type=Path, default=Path(__file__).with_name("python-wheels.txt"))
     ap.add_argument("--out", required=True, type=Path)
     ap.add_argument("--strip", required=True)
     ap.add_argument("--readelf", required=True)
