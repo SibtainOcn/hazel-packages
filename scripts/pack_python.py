@@ -1,14 +1,20 @@
 #!/usr/bin/env python3
-"""Packs the Python .debs of one ABI into Hazel's Python payload.
+"""Packs the Python .debs of one ABI into Hazel's Python runtime (a flat folder of lib*.so files).
 
 Runs on the CI host with a host Python of the same x.y version, which compiles the bytecode.
 
 Output in --out:
-  libpython.so   the interpreter (jniLibs; executed from the app's native library folder)
-  python.zip     payload Hazel unpacks into packages/python: usr/lib (libraries, stdlib zip,
-                 lib-dynload, site-packages) and usr/etc/tls/cert.pem
-  manifest.json  versions, sha256 of each file, bundled components
-  licenses/      license files of every bundled component
+  jniLibs/libpython.so             the interpreter
+  jniLibs/libpython3.X.so, lib*_python.so    libraries it loads
+  jniLibs/libpython_stdlib.so      standard library (uncompressed zip of .pyc, read by zipimport)
+  jniLibs/libpython_site.so        pure-Python packages (same format)
+  jniLibs/libpy_<module>.so        native modules ("." in the module name written as "-"), loaded by
+                                   the import hook in the stdlib's sitecustomize
+  jniLibs/libpython_cacert.so      CA bundle (SSL_CERT_FILE, certifi.where())
+  manifest.json, licenses/
+
+Hazel runs libpython.so from the native library folder with PYTHONHOME=<that folder>,
+PYTHONPATH=libpython_stdlib.so:libpython_site.so, LD_LIBRARY_PATH=<that folder>.
 """
 import argparse
 import py_compile
@@ -30,8 +36,6 @@ STDLIB_DROP = {"test", "idlelib", "tkinter", "turtledemo", "ensurepip", "pydoc_d
 # _uuid is optional (uuid falls back to pure Python) and needs libuuid, which python does not depend on.
 DYNLOAD_DROP = re.compile(r"^(_tkinter|_curses|_curses_panel|readline|_dbm|_gdbm|_uuid)\.")
 SITE_DROP = re.compile(r"^(pip|setuptools|wheel|_distutils_hack)(-.*\.dist-info)?$|^distutils-precedence\.pth$")
-# OpenSSL loads these by path.
-KEEP_LIB_DIRS = {"ossl-modules", "engines-3"}
 # Android wheels per termux arch: (url, sha256). Each needs its native dependency built (see build-python.sh).
 NATIVE_WHEELS = {
     "aarch64": [(
@@ -40,6 +44,56 @@ NATIVE_WHEELS = {
         "0d85bec9648bf7c14c3b43056ba82521740f72cd96ed7700a0e1973e7fc93f74",
     )],
 }
+
+SITECUSTOMIZE = '''"""Loads Python's native modules from the app's native library folder (libpy_<module>.so)."""
+import os
+import sys
+from importlib.machinery import ExtensionFileLoader
+from importlib.util import spec_from_file_location
+
+
+class _NativeModules:
+    folder = os.path.dirname(sys.executable)
+    names = frozenset(f[6:-3].replace("-", ".") for f in os.listdir(folder)
+                      if f.startswith("libpy_") and f.endswith(".so"))
+
+    @classmethod
+    def find_spec(cls, name, path=None, target=None):
+        if name not in cls.names:
+            return None
+        file = os.path.join(cls.folder, "libpy_" + name.replace(".", "-") + ".so")
+        return spec_from_file_location(name, file, loader=ExtensionFileLoader(name, file))
+
+
+sys.meta_path.append(_NativeModules)
+'''
+
+CERTIFI_CORE = '''"""certifi for Hazel: the CA bundle is a file in the app's native library folder."""
+import os
+import sys
+
+_PATH = os.path.join(os.path.dirname(sys.executable), "libpython_cacert.so")
+
+
+def where() -> str:
+    return _PATH
+
+
+def contents() -> str:
+    with open(_PATH, encoding="ascii") as f:
+        return f.read()
+'''
+
+CRYPTODOME_PATH = '''
+
+def pycryptodome_filename(dir_comps, filename):
+    """Hazel: native parts are libpy_Cryptodome-<dirs>-<name>.so in the app's native library folder."""
+    import sys
+    if dir_comps[0] != "Cryptodome":
+        raise ValueError("Only available for modules under 'Cryptodome'")
+    name = "-".join(list(dir_comps) + [filename.split(".")[0]])
+    return os.path.join(os.path.dirname(sys.executable), "libpy_" + name + ".so")
+'''
 
 
 def unzip_wheel(wheel, site):
@@ -75,61 +129,63 @@ def point_at_libpython(site, pyver):
                 pk.patchelf(so, "--replace-needed", n, want)
 
 
+def patch_text(path, text, append=False):
+    if not path.is_file():
+        pk.die(f"{path} missing: the package layout changed")
+    path.write_text(path.read_text(encoding="utf-8") + text if append else text, encoding="utf-8")
+
+
 def prune(usr, pydir):
     site = pydir / "site-packages"
-    cert = usr / "etc" / "tls" / "cert.pem"
-    cert_data = cert.read_bytes() if cert.is_file() else (site / "certifi" / "cacert.pem").read_bytes()
     pk.drop_dev_files(usr)
-    for d in (usr / "lib").iterdir():
-        if d.is_dir() and not d.is_symlink() and d != pydir and d.name not in KEEP_LIB_DIRS:
+    shutil.rmtree(usr / "etc", ignore_errors=True)
+    lib = usr / "lib"
+    for d in lib.iterdir():
+        if d.is_dir() and not d.is_symlink() and d != pydir:
             shutil.rmtree(d)
+    (lib / "libpython3.so").unlink(missing_ok=True)  # stable-ABI shim: nothing bundled links it
     for name in STDLIB_DROP:
         p = pydir / name
-        if p.is_dir():
-            shutil.rmtree(p)
-        else:
-            p.unlink(missing_ok=True)
-    for p in pydir.glob("config-3*"):
-        shutil.rmtree(p)
+        shutil.rmtree(p) if p.is_dir() else p.unlink(missing_ok=True)
     for p in (pydir / "lib-dynload").iterdir():
         if DYNLOAD_DROP.match(p.name):
             p.unlink()
     for p in list(pydir.rglob("__pycache__")):
         shutil.rmtree(p)
+    for p in pydir.glob("config-3*"):
+        shutil.rmtree(p)
     for p in site.iterdir():
         if SITE_DROP.match(p.name):
             shutil.rmtree(p) if p.is_dir() else p.unlink()
-    # etc keeps only the CA bundle Hazel points SSL_CERT_FILE at, as a real file.
-    shutil.rmtree(usr / "etc", ignore_errors=True)
-    cert.parent.mkdir(parents=True)
-    cert.write_bytes(cert_data)
+    # Wheels vendor their libraries in <pkg>.libs; they join the bundle's libraries.
+    for d in list(site.glob("*.libs")):
+        for f in d.iterdir():
+            shutil.move(f, lib / f.name)
+        d.rmdir()
 
 
-def compile_site(site):
-    subprocess.run([sys.executable, "-m", "compileall", "-q", "-j", "0", "--invalidation-mode", "unchecked-hash",
-                    str(site)], check=True)
+def module_name(root, f):
+    """Cryptodome/Cipher/_raw_aes.abi3.so -> Cryptodome.Cipher._raw_aes"""
+    rel = f.relative_to(root)
+    return ".".join([*rel.parts[:-1], rel.name.split(".")[0]])
 
 
-def zip_stdlib(pydir, zip_path):
-    """Pure stdlib as sourceless .pyc in pythonXY.zip; lib-dynload and site-packages stay files."""
-    entries = [(f, f.relative_to(pydir)) for f in sorted(pydir.rglob("*"))
-               if not f.is_dir() and f.relative_to(pydir).parts[0] not in ("lib-dynload", "site-packages")]
-    with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z, \
-            tempfile.TemporaryDirectory() as tmp:
+def zip_tree(root, path, skip=()):
+    """root as an uncompressed zip of sourceless .pyc (other files as they are)."""
+    entries = []
+    with tempfile.TemporaryDirectory() as tmp:
         pyc = Path(tmp) / "m.pyc"
-        for f, rel in entries:
+        for f in sorted(root.rglob("*")):
+            rel = f.relative_to(root)
+            if f.is_dir() or rel.parts[0] in skip:
+                continue
             if f.suffix == ".py":
                 py_compile.compile(str(f), cfile=str(pyc), dfile=rel.as_posix(), doraise=True,
                                    invalidation_mode=py_compile.PycInvalidationMode.UNCHECKED_HASH)
-                data, arc = pyc.read_bytes(), rel.with_suffix(".pyc").as_posix()
+                entries.append((rel.with_suffix(".pyc").as_posix(), pyc.read_bytes()))
             else:
-                data, arc = f.read_bytes(), rel.as_posix()
-            z.writestr(zipfile.ZipInfo(arc, pk.FIXED_TIME), data)
-    for f, _ in entries:
-        f.unlink()
-    for d in sorted((p for p in pydir.rglob("*") if p.is_dir()), reverse=True):
-        if not any(d.iterdir()):
-            d.rmdir()
+                entries.append((rel.as_posix(), f.read_bytes()))
+    pk.write_zip(entries, path)
 
 
 def main():
@@ -150,8 +206,9 @@ def main():
     if "python" not in debs:
         pk.die("python .deb missing")
     usr = pk.unpack_debs(debs, work / "root")
+    lib = usr / "lib"
 
-    pydirs = sorted(p for p in (usr / "lib").glob("python3.*") if p.is_dir())
+    pydirs = sorted(p for p in lib.glob("python3.*") if p.is_dir())
     if len(pydirs) != 1:
         pk.die(f"expected one lib/python3.X folder, found {[p.name for p in pydirs]}")
     pydir = pydirs[0]
@@ -160,44 +217,57 @@ def main():
         pk.die(f"host Python {sys.version_info[0]}.{sys.version_info[1]} cannot compile bytecode for {pyver}")
     if not pk.is_elf(usr / "bin" / f"python{pyver}"):
         pk.die(f"interpreter python{pyver} missing")
-    if not list((usr / "lib").glob("libexpat.so*")):
+    if not list(lib.glob("libexpat.so*")):
         pk.die("libexpat missing: pyexpat (XML) would fail")
 
     pk.log("Adding wheels")
     site = pydir / "site-packages"
+    dynload = pydir / "lib-dynload"
     site.mkdir(exist_ok=True)
     wheel_versions = add_wheels(site, a.arch, a.wheels, work)
     point_at_libpython(site, pyver)
 
     shutil.rmtree(a.out, ignore_errors=True)
-    a.out.mkdir(parents=True)
+    jni = a.out / "jniLibs"
+    jni.mkdir(parents=True)
     pk.collect_licenses(usr, a.out / "licenses")
+    cert = usr / "etc" / "tls" / "cert.pem"
+    shutil.copyfile(cert if cert.is_file() else site / "certifi" / "cacert.pem", jni / "libpython_cacert.so")
 
     pk.log("Pruning")
-    interpreter = a.out / "libpython.so"
+    interpreter = jni / "libpython.so"
     shutil.copyfile(usr / "bin" / f"python{pyver}", interpreter)
     prune(usr, pydir)
-    roots = [interpreter, *pk.elf_files(pydir / "lib-dynload", site)]
-    roots += [f for d in KEEP_LIB_DIRS for f in pk.elf_files(usr / "lib" / d)]
-    pk.prune_unused_libs(usr, roots, keep_names=[r"^libpython3"])
+    modules = list(pk.elf_files(dynload, site))
+    pk.prune_unused_libs(usr, [interpreter, *modules], keep_names=[r"^libpython3\.\d+\.so$"])
 
-    pk.log("Stripping, renaming and checking libraries")
+    pk.log("Stripping and renaming libraries")
     for f in [interpreter, *pk.elf_files(usr)]:
         pk.fix_elf(f, a.strip)
-    pk.isolate_libs(usr, [interpreter], TAG)
-    pk.check_bundle(usr, [interpreter], a.readelf)
-    interpreter.chmod(0o755)
+    pk.isolate_libs(lib, [interpreter, *modules], TAG)
+    for f in modules:
+        root = dynload if f.is_relative_to(dynload) else site
+        f.rename(jni / f"libpy_{module_name(root, f).replace('.', '-')}.so")
+    for f in list(lib.iterdir()):
+        if pk.is_elf(f):
+            f.rename(jni / f.name)
+
+    pk.log("Adapting packages to the native library folder")
+    patch_text(site / "certifi" / "core.py", CERTIFI_CORE)
+    patch_text(site / "Cryptodome" / "Util" / "_file_system.py", CRYPTODOME_PATH, append=True)
+    (pydir / "sitecustomize.py").write_text(SITECUSTOMIZE, encoding="utf-8")
 
     pk.log("Compiling bytecode")
-    compile_site(site)
-    zip_stdlib(pydir, usr / "lib" / f"python{pyver.replace('.', '')}.zip")
+    zip_tree(pydir, jni / "libpython_stdlib.so", skip=("lib-dynload", "site-packages"))
+    zip_tree(site, jni / "libpython_site.so")
 
-    pk.log("Writing payload")
-    payload = a.out / "python.zip"
-    pk.zip_payload(usr.parent, payload)
+    pk.log("Checking")
+    pk.check_jni(jni, a.readelf)
+    for f in jni.iterdir():
+        f.chmod(0o755 if pk.is_elf(f) else 0o644)
     components = {k: v for k, (_, v) in sorted(debs.items())} | wheel_versions
-    pk.write_manifest(a.out, "hazel-python", a.abi, debs["python"][1].split("-")[0], a.termux_ref,
-                      [interpreter, payload], components)
+    pk.write_manifest(a.out, jni, "hazel-python", a.abi, debs["python"][1].split("-")[0], a.termux_ref,
+                      components)
     shutil.rmtree(work)
 
 

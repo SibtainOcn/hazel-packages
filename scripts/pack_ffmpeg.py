@@ -1,11 +1,10 @@
 #!/usr/bin/env python3
-"""Packs the ffmpeg .debs of one ABI into Hazel's ffmpeg payload.
+"""Packs the ffmpeg .debs of one ABI into Hazel's ffmpeg runtime (a flat folder of lib*.so files).
 
 Output in --out:
-  libffmpeg.so, libffprobe.so  the programs (jniLibs; executed from the app's native library folder)
-  ffmpeg.zip     payload Hazel unpacks into packages/ffmpeg: usr/lib (the libraries they load)
-  manifest.json  versions, sha256 of each file, bundled components
-  licenses/      license files of every bundled component
+  jniLibs/libffmpeg.so, jniLibs/libffprobe.so   the programs
+  jniLibs/lib*_ffmpeg.so                        the libraries they load
+  manifest.json, licenses/
 """
 import argparse
 import shutil
@@ -40,7 +39,8 @@ def main():
     usr = pk.unpack_debs(debs, work / "root")
 
     shutil.rmtree(a.out, ignore_errors=True)
-    a.out.mkdir(parents=True)
+    jni = a.out / "jniLibs"
+    jni.mkdir(parents=True)
     pk.collect_licenses(usr, a.out / "licenses")
 
     pk.log("Pruning")
@@ -48,8 +48,8 @@ def main():
     for name, so in PROGRAMS.items():
         if not pk.is_elf(usr / "bin" / name):
             pk.die(f"{name} missing")
-        shutil.copyfile(usr / "bin" / name, a.out / so)
-        programs.append(a.out / so)
+        shutil.copyfile(usr / "bin" / name, jni / so)
+        programs.append(jni / so)
     pk.drop_dev_files(usr)
     shutil.rmtree(usr / "etc", ignore_errors=True)
     for d in (usr / "lib").iterdir():
@@ -60,16 +60,17 @@ def main():
     pk.log("Stripping, renaming and checking libraries")
     for f in [*programs, *pk.elf_files(usr)]:
         pk.fix_elf(f, a.strip)
-    pk.isolate_libs(usr, programs, TAG)
-    pk.check_bundle(usr, programs, a.readelf, SYSTEM_LIBS)
-    for p in programs:
-        p.chmod(0o755)
+    pk.isolate_libs(usr / "lib", programs, TAG)
+    for f in list((usr / "lib").iterdir()):
+        if pk.is_elf(f):
+            f.rename(jni / f.name)
 
-    pk.log("Writing payload")
-    payload = a.out / "ffmpeg.zip"
-    pk.zip_payload(usr.parent, payload)
-    pk.write_manifest(a.out, "hazel-ffmpeg", a.abi, debs["ffmpeg"][1].split("-")[0], a.termux_ref,
-                      [*programs, payload], {k: v for k, (_, v) in sorted(debs.items())})
+    pk.log("Checking")
+    pk.check_jni(jni, a.readelf, SYSTEM_LIBS)
+    for f in jni.iterdir():
+        f.chmod(0o755)
+    pk.write_manifest(a.out, jni, "hazel-ffmpeg", a.abi, debs["ffmpeg"][1].split("-")[0], a.termux_ref,
+                      {k: v for k, (_, v) in sorted(debs.items())})
     shutil.rmtree(work)
 
 

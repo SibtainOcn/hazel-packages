@@ -1,4 +1,8 @@
-"""Shared steps for packing termux-built .debs into Hazel runtime payloads.
+"""Shared steps for packing termux-built .debs into Hazel runtime libraries.
+
+Every file a runtime needs ends up in one flat folder of `lib*.so` files (the AAR's jniLibs). Android
+places them in the app's native library folder at install, where Hazel uses them in place: nothing is
+unpacked and nothing is stored twice.
 
 Needs dpkg-deb, dpkg, patchelf and the NDK's llvm-strip / llvm-readelf on the host.
 """
@@ -18,6 +22,8 @@ TERMUX_PREFIX = "/" + TERMUX_ROOT
 PAGE_SIZE = 16384
 # Provided by Android itself; never bundled. Note libz.so.1 is not one of them (Android has libz.so).
 SYSTEM_LIBS = {"libc.so", "libm.so", "libdl.so", "liblog.so", "libandroid.so", "libz.so"}
+# What Android extracts from an APK's lib/<abi>/ folder into the native library folder.
+JNI_NAME = re.compile(r"^lib[A-Za-z0-9_.-]+\.so$")
 FIXED_TIME = (1980, 1, 1, 0, 0, 0)
 
 
@@ -158,37 +164,41 @@ def prune_unused_libs(usr, roots, keep_names=()):
 # ---------------------------------------------------------------- library names
 
 def tagged(name, tag):
-    """libssl.so.3 -> libssl_<tag>.so.3"""
-    base, sep, rest = name.partition(".so")
-    return f"{base}_{tag}{sep}{rest}"
+    """libssl.so.3 -> libssl_<tag>.so: unique per bundle and a name Android extracts from an APK."""
+    base = re.sub(r"[^A-Za-z0-9_-]", "_", name.partition(".so")[0])
+    return f"{base}_{tag}.so"
 
 
-def isolate_libs(usr, extra_elves, tag, keep=r"^libpython"):
-    """Gives every usr/lib library a bundle-unique name and rewrites DT_NEEDED to match.
+def isolate_libs(lib, extra_elves, tag, keep=r"^libpython3\.\d+\.so$"):
+    """Gives every library in lib a bundle-unique name ending in .so and rewrites DT_NEEDED to match.
 
-    Several bundles share one LD_LIBRARY_PATH and the linker loads by file name, so without this one
-    bundle could load another bundle's (different) copy of libssl, libz, ... Plain-name symlinks
-    are removed too, so nothing here can stand in for another bundle's or Android's own libz.so.
+    All runtimes share one native library folder, and the linker loads by file name, so without this
+    one bundle could load another bundle's (different) copy of libssl, libz, ... Symlinks go: the new
+    names are the only names.
     """
-    lib = usr / "lib"
     links = {f.name: f.resolve().name for f in lib.iterdir() if f.is_symlink()}
     mapping, renamed = {}, {}
     for f in sorted(lib.iterdir()):
         if not is_elf(f):
             continue
         soname = run("patchelf", "--print-soname", str(f), check=False).strip() or f.name
-        if ".so" not in soname or re.match(keep, soname) or soname in mapping:
+        if re.match(keep, soname):
             continue
+        if soname in mapping:
+            die(f"{f.name}: soname {soname} already used by another library")
         new = tagged(soname, tag)
+        if new in renamed.values():
+            die(f"{f.name}: new name {new} already used by another library")
         patchelf(f, "--set-soname", new)
         f.rename(lib / new)
         mapping[soname] = new
+        mapping[f.name] = new
         renamed[f.name] = new
     for name, target in links.items():
         if name not in mapping and target in renamed:
             mapping[name] = renamed[target]
     for f in lib.iterdir():
-        if f.is_symlink() and not re.match(keep, f.resolve().name):
+        if f.is_symlink():
             f.unlink()
     patched = 0
     for f in [*elf_files(lib), *extra_elves]:
@@ -199,73 +209,60 @@ def isolate_libs(usr, extra_elves, tag, keep=r"^libpython"):
         if args:
             patchelf(f, *args)
             patched += 1
-    print(f"    renamed {len(renamed)} libraries to *_{tag}.so*, rewrote {patched} files")
+    print(f"    renamed {len(renamed)} libraries to *_{tag}.so, rewrote {patched} files")
 
 
 # ---------------------------------------------------------------- ELF fixes and checks
 
 def fix_elf(f, strip):
-    """Strips symbols and drops rpath entries into the termux prefix (absent in the app)."""
+    """Strips symbols and drops rpath entries (the app loads everything from one folder)."""
     subprocess.run([strip, "--strip-unneeded", str(f)], check=True)
-    rpath = run("patchelf", "--print-rpath", str(f)).strip()
-    if rpath:
-        kept = [p for p in rpath.split(":") if p and not p.startswith(TERMUX_PREFIX)]
-        if kept != rpath.split(":"):
-            patchelf(f, *(["--set-rpath", ":".join(kept)] if kept else ["--remove-rpath"]))
+    if run("patchelf", "--print-rpath", str(f)).strip():
+        patchelf(f, "--remove-rpath")
 
 
-def check_bundle(usr, programs, readelf, system_libs=frozenset()):
-    """Fails unless every ELF's DT_NEEDED is bundled or an Android lib, no rpath points into the
-    termux prefix, every LOAD segment is 16 KB aligned and no symlink is absolute or dangling."""
-    lib = usr / "lib"
+def check_jni(jni, readelf, system_libs=frozenset()):
+    """Fails unless every file has a name Android extracts, every DT_NEEDED is in the folder or is an
+    Android library, nothing carries an rpath, and every LOAD segment is 16 KB aligned."""
+    names = {f.name for f in jni.iterdir()}
     system = SYSTEM_LIBS | set(system_libs)
     problems = []
-    for f in [*programs, *elf_files(lib)]:
-        name = f.name if f in programs else str(f.relative_to(usr))
+    for f in sorted(jni.iterdir()):
+        if f.is_symlink() or not f.is_file():
+            problems.append(f"{f.name}: not a regular file")
+            continue
+        if not JNI_NAME.match(f.name):
+            problems.append(f"{f.name}: Android does not extract this name")
+        if not is_elf(f):
+            continue
         for n in needed(f):
-            if n in system or (lib / n).exists():
-                continue
-            # Wheels vendor libraries next to the package ($ORIGIN/../<pkg>.libs).
-            if any(f.parent.parent.glob(f"*.libs/{n}")):
-                continue
-            problems.append(f"{name} needs {n}, not in the bundle")
-        rpath = run("patchelf", "--print-rpath", str(f)).strip()
-        if TERMUX_PREFIX in rpath:
-            problems.append(f"{name} has rpath {rpath}")
+            if n not in names and n not in system:
+                problems.append(f"{f.name} needs {n}, not in the bundle")
+        if run("patchelf", "--print-rpath", str(f)).strip():
+            problems.append(f"{f.name} has an rpath")
         for line in run(readelf, "-lW", str(f)).splitlines():
             parts = line.split()
             if parts and parts[0] == "LOAD" and int(parts[-1], 16) < PAGE_SIZE:
-                problems.append(f"{name} LOAD alignment {parts[-1]} < {PAGE_SIZE}")
+                problems.append(f"{f.name} LOAD alignment {parts[-1]} < {PAGE_SIZE}")
                 break
-    for f in usr.rglob("*"):
-        if f.is_symlink():
-            target = os.readlink(f)
-            if target.startswith("/") or not f.resolve().exists():
-                problems.append(f"{f.relative_to(usr)} -> {target} (absolute or dangling)")
     if problems:
-        die("payload checks failed:\n  " + "\n  ".join(sorted(set(problems))))
+        die("checks failed:\n  " + "\n  ".join(sorted(set(problems))))
 
 
 # ---------------------------------------------------------------- output
 
-def zip_payload(base, zip_path):
-    """Zips base/usr keeping symlinks as Unix entries, with fixed times so builds compare."""
-    with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
-        for f in sorted((base / "usr").rglob("*")):
-            if f.is_dir() and not f.is_symlink():
-                continue
-            info = zipfile.ZipInfo(f.relative_to(base).as_posix(), FIXED_TIME)
+def write_zip(entries, path):
+    """Uncompressed zip with fixed times: read in place by zipimport (no zlib needed to start)."""
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_STORED) as z:
+        for arc, data in sorted(entries):
+            info = zipfile.ZipInfo(arc, FIXED_TIME)
             info.create_system = 3
-            info.compress_type = zipfile.ZIP_DEFLATED
-            if f.is_symlink():
-                info.external_attr = (stat.S_IFLNK | 0o777) << 16
-                z.writestr(info, os.readlink(f))
-            else:
-                info.external_attr = (stat.S_IFREG | (0o755 if is_elf(f) else 0o644)) << 16
-                z.writestr(info, f.read_bytes())
+            info.external_attr = (stat.S_IFREG | 0o644) << 16
+            z.writestr(info, data)
 
 
-def write_manifest(out, package, abi, version, termux_ref, files, components):
+def write_manifest(out, jni, package, abi, version, termux_ref, components):
+    files = sorted(jni.iterdir())
     manifest = {
         "package": package,
         "abi": abi,
@@ -275,5 +272,4 @@ def write_manifest(out, package, abi, version, termux_ref, files, components):
         "components": components,
     }
     (out / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
-    for p in files:
-        print(f"    {p.name}: {p.stat().st_size / 1e6:.1f} MB")
+    print(f"    {len(files)} files, {sum(p.stat().st_size for p in files) / 1e6:.1f} MB")
