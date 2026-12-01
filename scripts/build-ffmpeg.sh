@@ -11,4 +11,7 @@ mkdir -p "$out"
 
 ./build-package.sh -a "$arch" -o "$out" ffmpeg
 
+# Dependencies built on the way land in output/, not in the -o folder: keep this arch's with the rest.
+find output -maxdepth 1 -type f \( -name "*_${arch}.deb" -o -name "*_all.deb" \) -exec mv -t "$out/" {} +
+
 ls -l "$out"

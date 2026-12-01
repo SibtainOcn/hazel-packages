@@ -17,4 +17,7 @@ extensions=(python-pycryptodomex python-brotli)
 # Forced, so no extension is reused from a build against another Python.
 ./build-package.sh -f -a "$arch" -o "$out" "${extensions[@]}"
 
+# Dependencies built on the way land in output/, not in the -o folder: keep this arch's with the rest.
+find output -maxdepth 1 -type f \( -name "*_${arch}.deb" -o -name "*_all.deb" \) -exec mv -t "$out/" {} +
+
 ls -l "$out"
