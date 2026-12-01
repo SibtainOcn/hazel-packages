@@ -62,11 +62,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: QuickJS (QuickJS and QuickJS-ng)
+      - name: Build QuickJS
         if: inputs.package == 'quickjs'
-        run: |
-          scripts/build-quickjs.sh bellard "$ABI" "out/$ABI/bellard"
-          scripts/build-quickjs.sh ng "$ABI" "out/$ABI/ng"
+        run: scripts/build-quickjs.sh "$ABI" "out/$ABI"
 
       - name: Free disk space
         if: inputs.package != 'quickjs'
