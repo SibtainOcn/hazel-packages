@@ -1,0 +1,66 @@
+# Build scripts and Gradle sources live in git. Built binaries never do:
+# CI publishes them to Maven Central and GitHub Releases.
+
+# Gradle / Android
+.gradle/
+build/
+local.properties
+.kotlin/
+captures/
+.externalNativeBuild/
+.cxx/
+*.iml
+.idea/
+
+# Native build trees, downloaded sources, caches
+out/
+output/
+dist/
+work/
+sources/
+downloads/
+.ccache/
+.cache/
+**/src/main/jniLibs/
+**/src/main/assets/payload/
+
+# Binary artifacts (published, not committed)
+*.so
+*.so.*
+*.a
+*.o
+*.zip
+*.aar
+*.apk
+*.aab
+*.whl
+*.deb
+*.tar
+*.tar.*
+*.tgz
+*.7z
+
+# Signing and secrets
+*.jks
+*.keystore
+*.gpg
+*.asc
+*.pem
+*.p12
+signing.properties
+secring.*
+.env
+.env.*
+
+# Python helpers
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# OS / editors
+.DS_Store
+Thumbs.db
+desktop.ini
+*.swp
+.vscode/
