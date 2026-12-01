@@ -34,7 +34,7 @@ STDLIB_DROP = {"test", "idlelib", "tkinter", "turtledemo", "ensurepip", "pydoc_d
                "curses", "dbm"}
 # Extension modules for a terminal or a GUI, unusable in the app; their libraries go with them.
 # _uuid is optional (uuid falls back to pure Python) and needs libuuid, which python does not depend on.
-DYNLOAD_DROP = re.compile(r"^(_tkinter|_curses|_curses_panel|readline|_dbm|_gdbm|_uuid|_test\w*|_ctypes_test|xx\w*)\.")
+DYNLOAD_DROP = re.compile(r"^(_tkinter|_curses|_curses_panel|readline|_dbm|_gdbm|_uuid|_test\w*|_ctypes_test|_?xx\w*)\.")
 SITE_DROP = re.compile(r"^(pip|setuptools|wheel|_distutils_hack)(-.*\.dist-info)?$|^distutils-precedence\.pth$")
 # Android wheels per termux arch: (url, sha256). Each needs its native dependency built (see build-python.sh).
 NATIVE_WHEELS = {

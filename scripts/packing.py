@@ -269,7 +269,8 @@ def fix_elf(f, strip):
 
 def check_jni(jni, readelf, system_libs=frozenset()):
     """Fails unless every file has a name Android extracts, every DT_NEEDED is in the folder or is an
-    Android library, nothing carries an rpath, and every LOAD segment is 16 KB aligned."""
+    Android library, nothing carries an rpath, and every LOAD segment of a 64-bit ELF is 16 KB
+    aligned (16 KB page devices are 64-bit only; 32-bit ones need 4 KB)."""
     names = {f.name for f in jni.iterdir()}
     system = SYSTEM_LIBS | set(system_libs)
     problems = []
@@ -286,10 +287,12 @@ def check_jni(jni, readelf, system_libs=frozenset()):
                 problems.append(f"{f.name} needs {n}, not in the bundle")
         if run("patchelf", "--print-rpath", str(f)).strip():
             problems.append(f"{f.name} has an rpath")
+        with open(f, "rb") as fh:
+            align = PAGE_SIZE if fh.read(5)[4] == 2 else 4096  # e_ident[EI_CLASS]: 2 = 64-bit
         for line in run(readelf, "-lW", str(f)).splitlines():
             parts = line.split()
-            if parts and parts[0] == "LOAD" and int(parts[-1], 16) < PAGE_SIZE:
-                problems.append(f"{f.name} LOAD alignment {parts[-1]} < {PAGE_SIZE}")
+            if parts and parts[0] == "LOAD" and int(parts[-1], 16) < align:
+                problems.append(f"{f.name} LOAD alignment {parts[-1]} < {align}")
                 break
     if problems:
         die("checks failed:\n  " + "\n  ".join(sorted(set(problems))))
