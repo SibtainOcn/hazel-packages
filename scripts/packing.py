@@ -174,9 +174,12 @@ def drop_dev_files(usr):
             f.unlink()
 
 
-def prune_unused_libs(usr, roots, keep_names=()):
-    """Keeps only usr/lib libraries reachable through DT_NEEDED from roots (plus keep_names patterns)."""
+def prune_unused_libs(usr, roots, keep_names=(), system_libs=frozenset()):
+    """Keeps only usr/lib libraries reachable through DT_NEEDED from roots (plus keep_names patterns).
+    Android's own libraries are never bundled, even where termux ships a copy (libandroid-stub's
+    libandroid.so, libmediandk.so...): the app must load the phone's real ones."""
     lib = usr / "lib"
+    system = SYSTEM_LIBS | set(system_libs)
     queue = list(roots)
     queue += [f for f in lib.iterdir() if any(re.match(p, f.name) for p in keep_names) and is_elf(f)]
     keep, seen = set(), set()
@@ -188,7 +191,7 @@ def prune_unused_libs(usr, roots, keep_names=()):
         keep.add(f.name)
         for n in needed(f):
             target = lib / n
-            if target.exists():
+            if n not in system and target.exists():
                 real = target.resolve()
                 keep.update({n, real.name})
                 queue.append(real)

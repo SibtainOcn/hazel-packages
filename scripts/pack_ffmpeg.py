@@ -55,7 +55,7 @@ def main():
     for d in (usr / "lib").iterdir():
         if d.is_dir() and not d.is_symlink():
             shutil.rmtree(d)
-    pk.prune_unused_libs(usr, programs)
+    pk.prune_unused_libs(usr, programs, system_libs=SYSTEM_LIBS)
     shipped, unused = pk.shipped_debs(debs, usr, pk.is_elf, used=[usr / "bin" / name for name in PROGRAMS])
     pk.drop_licenses(a.out / "licenses", unused)
 

@@ -5,8 +5,16 @@ plugins {
     alias(libs.plugins.android.library) apply false
 }
 
+val allAbis = listOf("arm64-v8a", "armeabi-v7a", "x86", "x86_64")
+
 /** A runtime published as an AAR: its files per ABI in jniLibs, manifests and licenses as assets. */
-data class Runtime(val artifact: String, val version: String, val title: String, val summary: String)
+data class Runtime(
+    val artifact: String,
+    val version: String,
+    val title: String,
+    val summary: String,
+    val abis: List<String> = allAbis
+)
 
 // Version = upstream version, then this repository's build number for it.
 val runtimes = mapOf(
@@ -19,8 +27,12 @@ val runtimes = mapOf(
     "quickjs" to Runtime(
         "hazel-quickjs", "2026.06.04-1", "Hazel QuickJS", "QuickJS command-line JavaScript runtime built for Android"
     ),
+    // Deno and its V8 have no 32-bit build.
+    "deno" to Runtime(
+        "hazel-deno", "2.9.8-1", "Hazel Deno", "Deno JavaScript runtime built for 64-bit Android",
+        listOf("arm64-v8a", "x86_64")
+    ),
 )
-val abis = listOf("arm64-v8a", "armeabi-v7a", "x86", "x86_64")
 val repository = "https://github.com/SibtainOcn/hazel-packages"
 
 subprojects {
@@ -44,7 +56,7 @@ subprojects {
     val checkAbis = tasks.register("checkAbis") {
         val jniLibs = layout.projectDirectory.dir("src/main/jniLibs")
         doLast {
-            val missing = abis.filter { jniLibs.dir(it).asFile.listFiles().isNullOrEmpty() }
+            val missing = runtime.abis.filter { jniLibs.dir(it).asFile.listFiles().isNullOrEmpty() }
             check(missing.isEmpty()) { "${runtime.artifact}: no files for $missing" }
         }
     }

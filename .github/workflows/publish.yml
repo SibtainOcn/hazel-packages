@@ -1,6 +1,6 @@
 name: Publish
 
-# Packs the outputs of finished Build runs (all four ABIs) into signed AARs. By default the signed
+# Packs the outputs of finished Build runs (all their ABIs) into signed AARs, for the runtimes given. By default the signed
 # Maven bundle is only kept as a run artifact to look over. With "upload" set it goes to the Maven
 # Central Portal as a user-managed deployment: nothing is public until it is published there by hand.
 
@@ -8,14 +8,17 @@ on:
   workflow_dispatch:
     inputs:
       python_run:
-        description: Build run ids with python, space separated, together holding all four ABIs
-        required: true
+        description: Build run ids with python (space separated, together all four ABIs); empty = skip
+        required: false
       ffmpeg_run:
-        description: Build run ids with ffmpeg, space separated, together holding all four ABIs
-        required: true
+        description: Build run ids with ffmpeg (space separated, together all four ABIs); empty = skip
+        required: false
       quickjs_run:
-        description: Build run ids with quickjs, space separated, together holding all four ABIs
-        required: true
+        description: Build run ids with quickjs (space separated, together all four ABIs); empty = skip
+        required: false
+      deno_run:
+        description: Build run ids with deno (space separated, arm64-v8a + x86_64); empty = skip
+        required: false
       upload:
         description: Upload to the Maven Central Portal (user-managed)
         type: boolean
@@ -43,26 +46,33 @@ jobs:
           PYTHON_RUN: ${{ inputs.python_run }}
           FFMPEG_RUN: ${{ inputs.ffmpeg_run }}
           QUICKJS_RUN: ${{ inputs.quickjs_run }}
+          DENO_RUN: ${{ inputs.deno_run }}
         run: |
           # Later run ids win: an ABI rebuilt in a newer run replaces the older output.
-          for pkg in python ffmpeg quickjs; do
+          picked=()
+          for pkg in python ffmpeg quickjs deno; do
             run_var="${pkg^^}_RUN"
+            [ -n "${!run_var}" ] || continue
+            if [ "$pkg" = deno ]; then abis="arm64-v8a x86_64"; else abis="arm64-v8a armeabi-v7a x86 x86_64"; fi
             for run in ${!run_var}; do
               have=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts" --jq '.artifacts[].name')
-              for abi in arm64-v8a armeabi-v7a x86 x86_64; do
+              for abi in $abis; do
                 grep -qx "$pkg-$abi" <<< "$have" || continue
                 rm -rf "staging/$pkg/$abi"
                 gh run download "$run" --repo "$GITHUB_REPOSITORY" -n "$pkg-$abi" -D "staging/$pkg/$abi"
               done
             done
-            scripts/stage-aar.sh "$pkg" "staging/$pkg"
+            scripts/stage-aar.sh "$pkg" "staging/$pkg" "$abis"
+            picked+=("$pkg")
           done
+          [ ${#picked[@]} -gt 0 ] || { echo "no run ids given"; exit 1; }
+          echo "RUNTIMES=$(IFS=,; echo "${picked[*]}")" >> "$GITHUB_ENV"
 
       - name: Build and sign
         env:
           GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
           GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
-        run: ./gradlew --no-daemon publishReleasePublicationToBundleRepository
+        run: ./gradlew --no-daemon -Pruntimes="$RUNTIMES" publishReleasePublicationToBundleRepository
 
       - uses: actions/upload-artifact@v7
         with:
