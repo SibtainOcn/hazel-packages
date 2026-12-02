@@ -75,23 +75,23 @@ jobs:
         run: |
           sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /usr/local/lib/android/sdk/emulator || true
           if [ "$PACKAGE" = deno ]; then
-            # Deno (V8 + Rust) fills a stock runner: drop more preinstalled tools and use the
-            # second disk for the build tree when it has room. The NDK stays: Pack strips with it.
+            # Deno (V8 + Rust) fills a stock runner (one 145 GB disk): drop more preinstalled tools.
+            # The NDK stays: Pack strips with it.
             sudo find /usr/local/lib/android/sdk -mindepth 1 -maxdepth 1 ! -name ndk -exec rm -rf {} + || true
             sudo find /usr/local/lib/android/sdk/ndk -mindepth 1 -maxdepth 1 ! -path "$ANDROID_NDK_LATEST_HOME" -exec rm -rf {} + || true
-            # The final deno link needs more than the runner's 16 GB RAM: add swap.
-            sudo swapoff -a || true
-            sudo fallocate -l 24G /mnt/hazel-swap && sudo chmod 600 /mnt/hazel-swap
-            sudo mkswap /mnt/hazel-swap > /dev/null && sudo swapon /mnt/hazel-swap
-            free -h
-            sudo rm -rf /opt/hostedtoolcache /usr/local/.ghcup /opt/az               /usr/share/swift /usr/local/share/powershell /usr/local/share/chromium /opt/microsoft || true
+            sudo rm -rf /opt/hostedtoolcache /usr/local/.ghcup /opt/az /usr/share/swift /usr/local/share/powershell /usr/local/share/chromium /opt/microsoft || true
             sudo docker image prune -af > /dev/null || true
-            if [ "$(df -BG --output=avail /mnt 2>/dev/null | tail -1 | tr -dc 0-9)" -gt 50 ] 2>/dev/null; then
-              sudo mkdir -p /mnt/termux-build && sudo chmod 777 /mnt/termux-build
-              echo "TERMUX_DOCKER_RUN_EXTRA_ARGS=--volume /mnt/termux-build:/home/builder/.termux-build" >> "$GITHUB_ENV"
-            fi
+            # Some swap for the final link; it shares the build disk, so kept small.
+            sudo swapoff -a || true
+            sudo rm -f /mnt/swapfile /swapfile || true
+            sudo fallocate -l 8G /hazel-swap && sudo chmod 600 /hazel-swap
+            sudo mkswap /hazel-swap > /dev/null && sudo swapon /hazel-swap
+            free -h
+            # A full arm64 build needs well over 100 GB: stop now rather than hours in.
+            free_gb=$(df -BG --output=avail / | tail -1 | tr -dc 0-9)
+            if [ "$free_gb" -lt 110 ]; then echo "Only ${free_gb} GB free on /, Deno needs about 110 GB"; exit 1; fi
           fi
-          df -h / /mnt
+          df -h /
           # Pack needs these after hours of building: fail now if the cleanup took them.
           bin="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
           test -x "$bin/llvm-strip" && test -x "$bin/llvm-readelf" || { echo "NDK tools missing in $bin"; exit 1; }
