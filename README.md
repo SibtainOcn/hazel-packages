@@ -8,7 +8,10 @@
 
 Native runtimes for [Hazel](https://github.com/SibtainOcn/Hazel), built for Android and published to Maven Central as AARs.
 
-Everything is built by GitHub Actions from the scripts in this repository, on top of [termux-packages](https://github.com/termux/termux-packages)
+Everything is built by GitHub Actions from the scripts in this repository, on top of [termux-packages](https://github.com/termux/termux-packages).
+
+- [Using the packages](docs/USAGE.md): Gradle setup, environment, integrity manifests
+- [Building and releasing](docs/BUILDING.md): workflows, version scheme, security
 
 ## Packages
 
