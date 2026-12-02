@@ -92,6 +92,9 @@ jobs:
             fi
           fi
           df -h / /mnt
+          # Pack needs these after hours of building: fail now if the cleanup took them.
+          bin="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          test -x "$bin/llvm-strip" && test -x "$bin/llvm-readelf" || { echo "NDK tools missing in $bin"; exit 1; }
 
       - name: Fetch termux-packages
         if: inputs.package != 'quickjs'
@@ -108,7 +111,13 @@ jobs:
       - name: Build debs
         if: inputs.package != 'quickjs' && inputs.reuse_run == ''
         working-directory: termux-packages
-        run: ./scripts/run-docker.sh "./build-$PACKAGE.sh" "$ARCH"
+        run: |
+          # Memory and disk every 2 min, so a runner that dies leaves the reason in the log.
+          ( while sleep 120; do
+              echo "[monitor] $(free -m | awk '/Mem:/{printf "ram %s/%s MB", $3, $2} /Swap:/{printf ", swap %s/%s MB", $3, $2}'), disk free $(df -BG --output=avail / | tail -1 | tr -d ' ')"
+            done ) &
+          trap "kill $! 2>/dev/null || true" EXIT
+          ./scripts/run-docker.sh "./build-$PACKAGE.sh" "$ARCH"
 
       # One tar: artifact names may not contain ":", which Debian epochs put in .deb names.
       - name: Archive debs
