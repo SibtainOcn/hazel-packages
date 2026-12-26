@@ -1,4 +1,6 @@
-# Hazel-packages
+<p align="center">
+  <img src="assets/banner.png" alt="Hazel Packages" width="100%" />
+</p>
 
 [![Maven Central: hazel-python](https://img.shields.io/maven-central/v/io.github.sibtainocn/hazel-python?label=hazel-python)](https://central.sonatype.com/artifact/io.github.sibtainocn/hazel-python)
 [![Maven Central: hazel-ffmpeg](https://img.shields.io/maven-central/v/io.github.sibtainocn/hazel-ffmpeg?label=hazel-ffmpeg)](https://central.sonatype.com/artifact/io.github.sibtainocn/hazel-ffmpeg)
